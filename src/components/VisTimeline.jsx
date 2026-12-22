@@ -10,6 +10,8 @@ export class VisTimeline extends Component {
     resizeObserver = null;
     appliedMaxHeight = null;
     itemFlushHandle = null;
+    itemResizeObserver = null;
+    itemMeasureHandle = null;
     itemTemplateHandler = this.itemTemplate.bind(this);
     groupTemplateHandler = this.groupTemplate.bind(this);
     portalItems = [];
@@ -30,6 +32,10 @@ export class VisTimeline extends Component {
     };
 
     componentDidMount() {
+        // Created before the timeline, because the first draw already registers items with it.
+        if (typeof ResizeObserver === "function") {
+            this.itemResizeObserver = new ResizeObserver(this.scheduleItemMeasure);
+        }
         this.initialize();
 
         // When no explicit max height is configured, bound the timeline to the available
@@ -117,7 +123,13 @@ export class VisTimeline extends Component {
         if (this.resizeObserver) {
             this.resizeObserver.disconnect();
         }
+        if (this.itemResizeObserver) {
+            this.itemResizeObserver.disconnect();
+        }
         window.removeEventListener("resize", this.applyAutoHeight);
+        if (this.itemMeasureHandle != null) {
+            window.cancelAnimationFrame(this.itemMeasureHandle);
+        }
         if (this.itemFlushHandle != null && typeof window.cancelAnimationFrame === "function") {
             window.cancelAnimationFrame(this.itemFlushHandle);
         }
@@ -143,6 +155,54 @@ export class VisTimeline extends Component {
                 this.forceUpdate();
             }
         });
+    };
+
+    // vis measures an item once, when it draws it. At that moment the item is still empty: its
+    // content is painted afterwards through a React portal, and the widgets inside can grow
+    // later still when their own data arrives. vis then keeps positioning and stacking with
+    // the outdated height, which pushes items below the edge of their (bottom aligned) row.
+    // So watch the content and let vis measure again when it changed size. Deferred to the next
+    // frame, because redrawing inside the callback triggers "ResizeObserver loop" errors.
+    scheduleItemMeasure = () => {
+        if (this.itemMeasureHandle != null) {
+            return;
+        }
+        this.itemMeasureHandle = window.requestAnimationFrame(() => {
+            this.itemMeasureHandle = null;
+            this.remeasureItems();
+        });
+    };
+
+    remeasureItems = () => {
+        if (!this.timeline) {
+            return;
+        }
+        // vis has no public api to measure items again, so flag them the way vis does itself.
+        const visItems = this.timeline.itemSet.items;
+        let changed = false;
+        this.portalItems.forEach(entry => {
+            const { item } = entry;
+            const visItem = visItems[item.id];
+            // Items outside the view are detached and measure 0, they keep their last height.
+            if (item.type === "background" || !visItem?.displayed || !visItem.dom?.box) {
+                return;
+            }
+            // Compare with the height we last stacked with, not with visItem.height: another redraw
+            // can refresh that one without stacking the group again, leaving items on top of each other.
+            const height = visItem.dom.box.offsetHeight;
+            if (height !== entry.stackedHeight) {
+                entry.stackedHeight = height;
+                visItem.dirty = true;
+                if (visItem.parent) {
+                    visItem.parent.stackDirty = true;
+                }
+                visItem.redraw();
+                changed = true;
+            }
+        });
+        if (changed) {
+            this.timeline.redraw();
+        }
     };
 
     // Fill the space from the timeline's top down to the bottom of the viewport, so the
@@ -245,7 +305,9 @@ export class VisTimeline extends Component {
             showWeekScale: true,
             orientation: {
                 axis: "top",
-                item: "bottom"
+                // With "bottom" vis keeps the scroll position fixed to the bottom whenever the content
+                // changes height, so the timeline opened scrolled down with the first groups out of view.
+                item: "top"
             },
             type: "range",
             maxHeight: maxHeight ? maxHeight : "",
@@ -320,6 +382,9 @@ export class VisTimeline extends Component {
         const itemExists = this.portalItems.some(entry => entry.item.id === item.id);
         if (!itemExists) {
             this.portalItems.push({ item, element });
+            if (item.type !== "background") {
+                this.itemResizeObserver?.observe(element);
+            }
             // Paint newly drawn items right away instead of waiting until every item in
             // the dataset has been drawn. On first load vis only draws the items currently
             // in view, so the "all items drawn" check below may never be met and items
@@ -371,6 +436,7 @@ export class VisTimeline extends Component {
         toRemove.forEach(item => {
             const itemIndex = this.portalItems.findIndex(obj => obj.item.id === item.id);
             if (itemIndex > -1) {
+                this.itemResizeObserver?.unobserve(this.portalItems[itemIndex].element);
                 this.portalItems.splice(itemIndex, 1);
             }
         });
