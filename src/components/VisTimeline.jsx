@@ -305,7 +305,9 @@ export class VisTimeline extends Component {
             showWeekScale: true,
             orientation: {
                 axis: "top",
-                item: "bottom"
+                // With "bottom" vis keeps the scroll position fixed to the bottom whenever the content
+                // changes height, so the timeline opened scrolled down with the first groups out of view.
+                item: "top"
             },
             type: "range",
             maxHeight: maxHeight ? maxHeight : "",
