@@ -180,13 +180,18 @@ export class VisTimeline extends Component {
         // vis has no public api to measure items again, so flag them the way vis does itself.
         const visItems = this.timeline.itemSet.items;
         let changed = false;
-        this.portalItems.forEach(({ item }) => {
+        this.portalItems.forEach(entry => {
+            const { item } = entry;
             const visItem = visItems[item.id];
             // Items outside the view are detached and measure 0, they keep their last height.
             if (item.type === "background" || !visItem?.displayed || !visItem.dom?.box) {
                 return;
             }
-            if (visItem.dom.box.offsetHeight !== visItem.height) {
+            // Compare with the height we last stacked with, not with visItem.height: another redraw
+            // can refresh that one without stacking the group again, leaving items on top of each other.
+            const height = visItem.dom.box.offsetHeight;
+            if (height !== entry.stackedHeight) {
+                entry.stackedHeight = height;
                 visItem.dirty = true;
                 if (visItem.parent) {
                     visItem.parent.stackDirty = true;
